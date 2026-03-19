@@ -24,10 +24,6 @@ bot = Bot(token=os.getenv("BOT_TOKEN"))
 
 client = Groq(api_key=os.getenv('AI_API_KEY'))
 
-
-
-
-
 def get_memory_for_user(user_id: int):
     return SQLChatMessageHistory(
         session_id=str(user_id),
