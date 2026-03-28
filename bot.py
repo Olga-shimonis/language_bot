@@ -13,6 +13,10 @@ from database import (
     get_last_text, save_generated_text,
     update_user_level, get_user_level, get_connection
 )
+from aiogram.types import ReplyKeyboardMarkup, KeyboardButton
+import random
+
+
 
 load_dotenv()
 logging.basicConfig(level=logging.INFO)
@@ -26,7 +30,10 @@ comprehension_sessions = {}
 vocab_quiz_sessions = {}
 vocab_manage_states = {}
 _last_translated = {}
-
+vocab_task_states = {}
+vocab_task_number = {}
+choise_filter = {}
+est_task_states = {}
 
 def escape_markdown(text: str) -> str:
     if not text:
@@ -60,6 +67,34 @@ class InVocabQuizFilter(Filter):
             return False
         return user_id in vocab_quiz_sessions and vocab_quiz_sessions[user_id].get("started", False)
 
+class InVocabManageFilter(Filter):
+    async def __call__(self, event: types.Message) -> bool:
+        user_id = event.from_user.id
+        if event.text and event.text.startswith('/'):
+            return False
+        return user_id in vocab_manage_states and vocab_manage_states[user_id].get("active", False)
+
+
+class InVocabTaskFilter(Filter):
+    async def __call__(self, event: types.Message) -> bool:
+        user_id = event.from_user.id
+        if event.text and event.text.startswith('/'):
+            return False
+        return user_id in vocab_task_states and vocab_task_states[user_id].get("started", False)
+
+class InEstimateTaskFilter(Filter):
+    async def __call__(self, event: types.Message) -> bool:
+        user_id = event.from_user.id
+        if event.text and event.text.startswith('/'):
+            return False
+        return user_id in est_task_states and est_task_states[user_id].get("started", False)
+
+class InChoiseFilter(Filter):
+    async def __call__(self, event: types.Message) -> bool:
+        user_id = event.from_user.id
+        if event.text and event.text.startswith('/'):
+            return False
+        return user_id in choise_filter
 
 @dp.message(Command("test"))
 async def start_test(message: types.Message):
@@ -196,6 +231,9 @@ async def cancel_test(message: types.Message):
     elif user_id in vocab_quiz_sessions:
         del vocab_quiz_sessions[user_id]
         await message.answer("❌ Тест по словарю отменен.")
+    elif user_id in vocab_task_states:
+        del vocab_task_states[user_id]
+        await message.answer("❌ Тест по словарю отменен.")
     else:
         await message.answer("Вы не проходите тест сейчас.")
 
@@ -203,6 +241,7 @@ async def cancel_test(message: types.Message):
 @dp.message(Command("start"))
 async def start_command(message: types.Message):
     user_id = message.from_user.id
+    print(user_id)
     add_user(user_id, message.from_user.username)
 
     welcome_text = (
@@ -214,8 +253,9 @@ async def start_command(message: types.Message):
         "   Если не указать тему или уровень — я выберу сам.\n\n"
         "🧠 /comprehension — проверить понимание последнего текста.\n"
         "📊 /test — пройти короткий тест на определение уровня.\n"
-        "📚 /vocab_test — тест по словам из вашего словаря.\n"
-        "🗂️ /vocab_manage — управлять вашим словарём.\n\n"
+        "📚 /vocabtest — тест по словам из Вашего словаря.\n"
+        "📚 /vocabtask - упражнения по словам из Вашего словаря"
+        "🗂️ /vocabmanage — управлять Вашим словарём.\n\n"
         "💡 Совет: Просто напишите любое английское слово — я покажу перевод и примеры."
     )
     await message.answer(welcome_text, parse_mode="Markdown")
@@ -229,8 +269,8 @@ async def help_command(message: types.Message):
         "/write_text [тема] [уровень] — текст для практики чтения.\n"
         "/comprehension — вопросы по последнему тексту.\n"
         "/test — тест на определение уровня.\n"
-        "/vocab_test — тест по словам из вашего словаря.\n"
-        "/vocab_manage — управлять вашим словарём.\n"
+        "/vocabtest — тест по словам из вашего словаря.\n"
+        "/vocabmanage — управлять вашим словарём.\n"
         "/cancel — отменить текущий тест.\n"
         "💬 Любое английское слово — перевод и примеры."
     )
@@ -369,7 +409,7 @@ async def finish_comprehension(message: types.Message, user_id: int):
     del comprehension_sessions[user_id]
 
 
-@dp.message(Command("vocab_test"))
+@dp.message(Command("vocabtest"))
 async def start_vocab_quiz(message: types.Message):
     user_id = message.from_user.id
 
@@ -386,27 +426,27 @@ async def start_vocab_quiz(message: types.Message):
     await message.answer(f"🔄 Генерирую тест по {len(words)} словам из вашего словаря...")
 
     try:
-        word_list = [w['word'] for w in words[:10]]
+        #word_list = [w['word'] for w in words[:10]]
         response = client.chat.completions.create(
             model="qwen/qwen3-32b",
             messages=[
                 {"role": "system", "content": "You are an English teacher creating a vocabulary quiz."},
                 {"role": "user", "content": f"""Create exactly 5 vocabulary questions based on these English words:
-{json.dumps(word_list, ensure_ascii=False)}
+{json.dumps(words, ensure_ascii=False)}
 
 Return ONLY valid JSON in this exact format:
 {{
     "questions": [
         {{
-            "word": "English word",
-            "correct_translation": "Russian translation"
+            "question": "English word, russian word",
+            "correct_translation": "translation"
         }}
     ]
 }}
 
 Requirements:
 - Use only words from the provided list
-- Questions should ask for Russian translation of English words
+- Questions should ask for Russian translation of English words or ask for English translation of Russian words
 - No hints, no examples"""}
             ],
             response_format={"type": "json_object"}
@@ -424,21 +464,43 @@ Requirements:
         await ask_vocab_question(message, user_id)
 
     except Exception as e:
-        await message.answer(f"❌ Ошибка генерации теста: {e}")
+        #await message.answer(f"❌ Ошибка генерации теста: {e}. Попробуйте перезапустить тест.")
+        await message.answer(f"❌ Ошибка генерации теста. Попробуйте перезапустить тест.")
         logging.error(f"Vocab quiz error: {e}")
         if user_id in vocab_quiz_sessions:
             del vocab_quiz_sessions[user_id]
 
 
-async def ask_vocab_question(message: types.Message, user_id: int):
-    session = vocab_quiz_sessions[user_id]
-    q_index = session["current_index"]
-    question = session["questions"][q_index]
+async def ask_vocab_question(message: types.Message, user_id: int, state=0):
+    if state == 0:
+        session = vocab_quiz_sessions[user_id]
+        q_index = session["current_index"]
+        question = session["questions"][q_index]
 
-    text = f"📚 Вопрос {q_index + 1}/5:\n\n"
-    text += f"Переведите слово: **{escape_markdown(question['word'])}**\n\n"
-    text += "_Отправьте перевод на русский_"
-    await message.answer(text, parse_mode="Markdown")
+        text = f"📚 Вопрос {q_index + 1}/5:\n\n"
+        text += f"Переведите слово: **{escape_markdown(question['word'])}**\n\n"
+        text += "_Отправьте перевод"
+        await message.answer(text, parse_mode="Markdown")
+    if state == 1:
+        session = vocab_task_states[user_id]
+        q_index = session["current_index"]
+        question = session["questions"][q_index]
+        text = f"Задание {q_index + 1}/5: Какое слово пропущено\n\n"
+        text += escape_markdown(question["Sentence"])[:-2] + ".\n\n"
+        text += "\n".join(question["options"])
+        text += "\n\n_Отправьте букву ответа (A, B, C или D)_"
+        await message.answer(text, parse_mode="Markdown")
+
+    if state == 2:
+        session = vocab_task_states[user_id]
+        q_index = session["current_index"]
+        question = session["questions"][q_index]
+        text = f"Задание {q_index + 1}/5: Выберете правильный перевод слова\n\n"
+        text += escape_markdown(question["Sentence"]) + "\n\n"
+        text += "\n".join(question["options"])
+        text += "\n\n_Отправьте букву ответа (A, B, C или D)_"
+        await message.answer(text, parse_mode="Markdown")
+
 
 
 @dp.message(InVocabQuizFilter())
@@ -495,10 +557,11 @@ async def finish_vocab_quiz(message: types.Message, user_id: int):
     del vocab_quiz_sessions[user_id]
 
 
-@dp.message(Command("vocab_manage"))
+@dp.message(Command("vocabmanage"))
 async def start_vocab_manage(message: types.Message):
     user_id = message.from_user.id
     words = get_user_words(user_id)
+    print(words)
 
     if not words:
         await message.answer(
@@ -533,16 +596,21 @@ async def show_vocab_page(message: types.Message, user_id: int):
             text += "\n\nНапишите **дальше** для просмотра следующих слов"
 
     text += "\n\nЧто вы хотите сделать?\n• Напишите **удалить** — чтобы убрать слово\n• Напишите **добавить** — чтобы добавить новое слово\n• Напишите **выход** — чтобы завершить"
-
+    print(vocab_manage_states)
     await message.answer(text, parse_mode="Markdown")
 
-
-async def handle_vocab_manage_input(message: types.Message, user_id: int, user_text: str):
+@dp.message(InVocabManageFilter())
+async def handle_vocab_manage_input(message: types.Message):
+    print(vocab_manage_states)
+    user_id = message.from_user.id
+    user_text_lower = message.text.lower().strip()
     state = vocab_manage_states.get(user_id)
-    if not state:
-        return
+    #if not state:
+        #return
 
-    user_text_lower = user_text.lower().strip()
+    #user_text_lower = user_text.lower().strip()
+
+    print(user_text_lower)
 
     if user_text_lower == "выход":
         del vocab_manage_states[user_id]
@@ -572,7 +640,7 @@ async def handle_vocab_manage_input(message: types.Message, user_id: int, user_t
         return
 
     if state["action"] == "delete":
-        word_to_delete = user_text.strip()
+        word_to_delete = message.text.strip()
         conn = None
         try:
             conn = get_connection()
@@ -603,7 +671,7 @@ async def handle_vocab_manage_input(message: types.Message, user_id: int, user_t
         state["action"] = None
 
     elif state["action"] == "add":
-        word_to_add = user_text.strip()
+        word_to_add = message.text.strip()
         await message.answer(f"🔄 Ищу перевод для '{word_to_add}'...")
         try:
             data = await handle_translate_word(client, {"word": word_to_add})
@@ -658,11 +726,13 @@ async def handle_translate_word(client: Groq, args: dict, user_id: int = None) -
             {"role": "system", "content": "You are a translation assistant. Return ONLY valid JSON."},
             {"role": "user", "content": f"""Translate the English word '{args['word']}' to Russian.
             Return JSON with:
+            - 'word': the word in the lemma
             - 'translation': main Russian translation (string)
             - 'examples': array of 2 objects, each with 'en' and 'ru' keys
 
             Example format:
             {{
+              "word": "the word in the lemma"
               "translation": "перевод",
               "examples": [
                 {{"en": "Example sentence", "ru": "Перевод примера"}},
@@ -690,10 +760,324 @@ def is_single_english_word(text: str) -> bool:
     return True
 
 
+
+@dp.message(Command("vocabtask"))
+async def start_vocab_task(message: types.Message):
+    user_id = message.from_user.id
+    user_text = message.text.strip().upper()
+
+    if user_id in vocab_task_states:
+        await message.answer("Вы уже проходите тест по словарю. Завершите его или начните заново.")
+        return
+
+    words = get_user_words(user_id)
+    if not words:
+        await message.answer(
+            "📭 Ваш словарь пуст. Добавьте слова: просто напишите любое английское слово или используйте /vocab_manage.")
+        return
+
+    choise_text = (
+        "Выберите тип заданий: \n"
+        "1) Вставить пропущенное слово в предложении\n"
+        "2) Решить тест с выбором правильного перевода слова\n"
+        "3) Составить предложение с изучаемым словом\n"
+        "В качестве ответа укажите номер задания"
+
+    )
+
+    kb = ReplyKeyboardMarkup(
+        keyboard=[
+            [KeyboardButton(text="1"), KeyboardButton(text="2"), KeyboardButton(text="3")]
+        ],
+        resize_keyboard=True
+    )
+
+    choise_filter[user_id] = {'status': True}
+
+
+
+
+
+    await message.answer(choise_text, reply_markup=kb)
+
+
+
+
+
+@dp.message(InChoiseFilter())
+async def handle_choice(message: types.Message):
+    user_id = message.from_user.id
+
+    del choise_filter[user_id]
+
+    if message.text in ["1", "2", "3"]:
+        vocab_task_number[user_id] = message.text
+
+
+    if vocab_task_number[user_id] == '1':
+        await create_task_1(message, user_id)
+    elif vocab_task_number[user_id] == '2':
+        await create_task_2(message, user_id)
+    elif vocab_task_number[user_id] == '3':
+        await create_task_3(message, user_id)
+
+
+
+async def create_task_1(message: types.Message, user_id: int):
+    words = get_user_words(user_id)
+    if not words:
+        await message.answer(
+            "📭 Ваш словарь пуст. Добавьте слова: просто напишите любое английское слово или используйте /vocab_manage.")
+        return
+
+    await message.answer(f"🔄 Генерирую задание по {len(words)} словам из вашего словаря...")
+
+    try:
+        # word_list = [w['word'] for w in words[:10]]
+        response = client.chat.completions.create(
+            model="qwen/qwen3-32b",
+            messages=[
+                {"role": "system", "content": "You are an English teacher creating a vocabulary quiz."},
+                {"role": "user", "content": f"""Create exactly 5 vocabulary tasks based on these English words:
+    {json.dumps(words, ensure_ascii=False)} The task is to give a sentence with a missing word and 4 possible answers. The user needs to select the option with the missing word.
+
+    Return ONLY valid JSON in this exact format:
+    {{
+        "questions": [
+            {{
+                "Sentence": "Sentence with missing word",
+                "options": ["A) ...", "B) ...", "C) ...", "D) ..."],
+                "correct_answer": "A"
+            }}
+        ]
+    }}
+
+    Requirements:
+    - For missing words use only words from the provided list
+    - Sentence should be in English
+    -Try to make correct answers under different letters.
+    - No hints, no examples"""}
+            ],
+            response_format={"type": "json_object"}
+        )
+
+        data = json.loads(response.choices[0].message.content)
+        questions = data["questions"]
+
+        vocab_task_states[user_id] = {
+            "questions": questions,
+            "current_index": 0,
+            "user_answers": [],
+            "started": True
+        }
+        await ask_vocab_question(message, user_id, 1)
+
+    except Exception as e:
+        await message.answer(f"❌ Ошибка генерации теста. Попробуйте перезапустить тест.")
+        logging.error(f"Vocab quiz error: {e}")
+        if user_id in vocab_task_states:
+            del vocab_task_states[user_id]
+
+
+async def create_task_2(message: types.Message, user_id: int):
+    words = get_user_words(user_id)
+    if not words:
+        await message.answer(
+            "📭 Ваш словарь пуст. Добавьте слова: просто напишите любое английское слово или используйте /vocab_manage.")
+        return
+
+    await message.answer(f"🔄 Генерирую задание по {len(words)} словам из вашего словаря...")
+
+    try:
+        # word_list = [w['word'] for w in words[:10]]
+        response = client.chat.completions.create(
+            model="qwen/qwen3-32b",
+            messages=[
+                {"role": "system", "content": "You are an English teacher creating a vocabulary quiz."},
+                {"role": "user", "content": f"""Create exactly 5 vocabulary tasks based on these English words:
+    {json.dumps(words, ensure_ascii=False)} The task should be that you give one word from the list in English or Russian and 4 translation options in the opposite language. The user must choose the correct translation option.
+
+    Return ONLY valid JSON in this exact format:
+    {{
+        "questions": [
+            {{
+                "Sentence": "word in English or Russian",
+                "options": ["A) ...", "B) ...", "C) ...", "D) ..."],
+                "correct_answer": "A"
+            }}
+        ]
+    }}
+
+    Requirements:
+    - Use only words from the provided list
+    - Questions should ask for Russian translation of English words or ask for English translation of Russian words
+    -Try to make correct answers under different letters
+    - No hints, no examples"""}
+            ],
+            response_format={"type": "json_object"}
+        )
+
+        data = json.loads(response.choices[0].message.content)
+        questions = data["questions"]
+
+        vocab_task_states[user_id] = {
+            "questions": questions,
+            "current_index": 0,
+            "user_answers": [],
+            "started": True
+        }
+        await ask_vocab_question(message, user_id, 2)
+
+    except Exception as e:
+        await message.answer(f"❌ Ошибка генерации теста. Попробуйте перезапустить тест.")
+        logging.error(f"Vocab quiz error: {e}")
+        if user_id in vocab_task_states:
+            del vocab_task_states[user_id]
+
+async def create_task_3(message: types.Message, user_id: int):
+    words = get_user_words(user_id)
+    if not words:
+        await message.answer(
+            "📭 Ваш словарь пуст. Добавьте слова: просто напишите любое английское слово или используйте /vocab_manage.")
+        return
+    word_list = [w['word'] for w in words]
+    choise_word = random.choice(word_list)
+    est_task_states[user_id] = {"word": choise_word, "started": True}
+
+
+    await message.answer(f"Составь предложение, используя слово {choise_word} и отправь мне на проверку.")
+
+@dp.message(InEstimateTaskFilter())
+async def evaluate_sentense(message: types.Message):
+    user_id = message.from_user.id
+    user_text = message.text.strip()
+
+    word = est_task_states[user_id]["word"]
+    print(word)
+
+    await message.answer(f"Оцениваю твой ответ.")
+
+    try:
+        response = client.chat.completions.create(
+            model="qwen/qwen3-32b",
+            messages=[
+                {"role": "system", "content": "You are an English teacher evaluating student's sentense with the specified word."},
+                {"role": "user", "content": f"""Evaluate the sentense '{user_text}' made by the user with the word {word}. Evaluate according to the following criteria:
+                 1) the presence of a given word and its use in the correct context
+                  2) the absence of grammatical and lexical mistakes
+                   3) the complexity of the sentence, the variety of grammar and vocabulary.
+                    For each item, give a score from 0 to 5 and explonation.
+                
+
+    Return ONLY valid JSON in this exact format:
+    {{
+        "estimate": [
+            {{
+                "word": "estimation (for example 5/5 or 2/5) for point 1 and explonation",
+                "mistakes": "estimation (for example 5/5 or 2/5) for point 2 and explonation",
+                "complexity": "estimation (for example 5/5 or 2/5) for point 3 and explonation"
+            }}
+        ]
+    }}
+    Requirements:
+    - Write explonations in Russian
+
+   """}
+            ],
+            response_format={"type": "json_object"}
+        )
+
+        data = json.loads(response.choices[0].message.content)
+        questions = data["estimate"]
+        print(questions)
+
+        await message.answer(questions[0]['word'])
+        await message.answer(questions[0]['mistakes'])
+        await message.answer(questions[0]['complexity'])
+        del est_task_states[user_id]
+
+        #await ask_vocab_question(message, user_id, 2)
+
+    except Exception as e:
+        await message.answer(f"❌ Ошибка генерации теста. Попробуйте перезапустить тест.")
+        logging.error(f"Vocab quiz error: {e}")
+        if user_id in est_task_states:
+            del est_task_states[user_id]
+
+
+@dp.message(InVocabTaskFilter())
+async def handle_vocab_task_answer(message: types.Message):
+    user_id = message.from_user.id
+    user_text = message.text.strip()
+
+    session = vocab_task_states[user_id]
+    questions = session["questions"]
+    q_index = session["current_index"]
+    current_question = questions[q_index]
+
+    if user_text not in ["A", "B", "C", "D"]:
+        await message.answer("Пожалуйста, отправьте только букву: A, B, C или D")
+        return
+
+
+    correct = current_question["correct_answer"].strip().lower()
+    user_answer = user_text.strip().lower()
+    is_correct = correct == user_answer or correct in user_answer or user_answer in correct
+
+    session["user_answers"].append({
+        "sentence": current_question["Sentence"],
+        "user_answer": user_text,
+        "correct_answer": current_question["correct_answer"],
+        "is_correct": is_correct
+    })
+
+    feedback = "✅ Верно!" if is_correct else f"❌ Правильно: {current_question['correct_answer']}"
+    await message.answer(feedback)
+
+    if q_index < len(questions) - 1:
+        session["current_index"] += 1
+        await ask_vocab_question(message, user_id, int(vocab_task_number[user_id]))
+    else:
+        await finish_vocab_task(message, user_id)
+
+
+
+
+
+async def finish_vocab_task(message: types.Message, user_id: int):
+    session = vocab_task_states[user_id]
+    answers = session["user_answers"]
+
+    correct_count = sum(1 for a in answers if a["is_correct"])
+    score = correct_count / len(answers) * 100
+
+
+    result_text = f"Тест по словарю завершён!\n\n✅ Правильных ответов: {correct_count}/5\n📊 Результат: {score:.0f}%\n\n📝 Разбор:\n"
+    for i, ans in enumerate(answers, 1):
+        if vocab_task_number[user_id] == '1':
+            sentense =  escape_markdown(ans['sentence'])[:-2]
+        elif vocab_task_number[user_id] == '2':
+            sentense = escape_markdown(ans['sentence'])
+        print(ans["is_correct"], ans['sentence'], ans['user_answer'], ans['correct_answer'])
+        status = "✅" if ans["is_correct"] else "❌"
+        result_text += f"{i}. {status} {sentense}: ваш ответ — {ans['user_answer']}, правильный — {ans['correct_answer']}\n"
+
+    if score >= 80:
+        result_text += "\n Отлично! Вы хорошо знаете эти слова."
+    elif score >= 60:
+        result_text += "\n Хорошо, но стоит повторить сложные слова."
+    else:
+        result_text += "\nРекомендую повторить эти слова ещё раз."
+
+    await message.answer(result_text, parse_mode="Markdown")
+    del vocab_task_states[user_id]
+
 @dp.message()
 async def handle_message(message: types.Message):
     user_text = message.text
     user_id = message.from_user.id
+
+    print(get_user_words(user_id))
 
     if user_id in test_sessions and test_sessions[user_id].get("started"):
         return
@@ -702,7 +1086,9 @@ async def handle_message(message: types.Message):
     if user_id in vocab_quiz_sessions and vocab_quiz_sessions[user_id].get("started"):
         return
     if user_id in vocab_manage_states and vocab_manage_states[user_id].get("active"):
-        await handle_vocab_manage_input(message, user_id, user_text)
+        #await handle_vocab_manage_input(message, user_id, user_text)
+        return
+    if user_id in vocab_task_states and vocab_task_states[user_id].get("started"):
         return
 
     user_text_lower = user_text.lower().strip()
@@ -720,7 +1106,7 @@ async def handle_message(message: types.Message):
             translation = data.get("translation", "перевод не найден")
             examples = data.get("examples", [])
 
-            output = f"📖 **{user_text}** — {translation}"
+            output = f"📖 **{data.get("word", "слово не найдено")}** — {translation}"
             if examples:
                 output += "\n\n💡 Примеры использования:"
                 for ex in examples:
@@ -728,7 +1114,7 @@ async def handle_message(message: types.Message):
             output += "\n\n_Хотите добавить это слово в словарь? Напишите «Да»._"
 
             if user_id is not None:
-                set_last_translated_word(user_id, user_text, translation, examples)
+                set_last_translated_word(user_id, data.get("word", "слово не найдено"), translation, examples)
 
             await message.answer(output, parse_mode="Markdown")
             return
