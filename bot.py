@@ -72,7 +72,8 @@ class InVocabManageFilter(Filter):
         user_id = event.from_user.id
         if event.text and event.text.startswith('/'):
             return False
-        return user_id in vocab_manage_states and vocab_manage_states[user_id].get("active", False)
+        #return user_id in vocab_manage_states and vocab_manage_states[user_id].get("active", False)
+        return user_id in vocab_manage_states
 
 
 class InVocabTaskFilter(Filter):
@@ -116,7 +117,7 @@ async def start_test(message: types.Message):
                 {
                     "questions": [
                         {
-                            "question": "Question text here?",
+                            "question": "Question text here without options?",
                             "options": ["A) option1", "B) option2", "C) option3", "D) option4"],
                             "correct_answer": "A",
                             "explanation": "Brief explanation without markdown symbols",
@@ -438,22 +439,25 @@ Return ONLY valid JSON in this exact format:
 {{
     "questions": [
         {{
-            "question": "English word, russian word",
+            "word": ...,
             "correct_translation": "translation"
         }}
     ]
 }}
 
 Requirements:
-- Use only words from the provided list
-- Questions should ask for Russian translation of English words or ask for English translation of Russian words
-- No hints, no examples"""}
+ -Use only words from the provided list.
+-The word "JSON" must be respected in the output format.
+-Each question must ask for a translation (either EN to RU or RU to EN).
+-No preamble or explanation, only valid JSON."""}
             ],
             response_format={"type": "json_object"}
         )
 
         data = json.loads(response.choices[0].message.content)
         questions = data["questions"]
+
+        print(data)
 
         vocab_quiz_sessions[user_id] = {
             "questions": questions,
@@ -479,14 +483,15 @@ async def ask_vocab_question(message: types.Message, user_id: int, state=0):
 
         text = f"📚 Вопрос {q_index + 1}/5:\n\n"
         text += f"Переведите слово: **{escape_markdown(question['word'])}**\n\n"
-        text += "_Отправьте перевод"
+        text += "Отправьте перевод"
+        print(text)
         await message.answer(text, parse_mode="Markdown")
     if state == 1:
         session = vocab_task_states[user_id]
         q_index = session["current_index"]
         question = session["questions"][q_index]
         text = f"Задание {q_index + 1}/5: Какое слово пропущено\n\n"
-        text += escape_markdown(question["Sentence"])[:-2] + ".\n\n"
+        text += escape_markdown(question["word_to_translate"])[:-2] + ".\n\n"
         text += "\n".join(question["options"])
         text += "\n\n_Отправьте букву ответа (A, B, C или D)_"
         await message.answer(text, parse_mode="Markdown")
@@ -496,7 +501,7 @@ async def ask_vocab_question(message: types.Message, user_id: int, state=0):
         q_index = session["current_index"]
         question = session["questions"][q_index]
         text = f"Задание {q_index + 1}/5: Выберете правильный перевод слова\n\n"
-        text += escape_markdown(question["Sentence"]) + "\n\n"
+        text += escape_markdown(question["word_to_translate"]) + "\n\n"
         text += "\n".join(question["options"])
         text += "\n\n_Отправьте букву ответа (A, B, C или D)_"
         await message.answer(text, parse_mode="Markdown")
@@ -636,7 +641,7 @@ async def handle_vocab_manage_input(message: types.Message):
             state["action"] = "add"
             await message.answer("✍️ Напишите слово на английском, которое хотите добавить:")
         else:
-            await message.answer("❓ Не удалось распознать команду. Напишите **удалить**, **добавить**, **дальше** или **выход**.", parse_mode="Markdown")
+            await message.answer(" Не удалось распознать команду. Напишите **удалить**, **добавить**, **дальше** или **выход**.", parse_mode="Markdown")
         return
 
     if state["action"] == "delete":
@@ -837,25 +842,26 @@ async def create_task_1(message: types.Message, user_id: int):
         response = client.chat.completions.create(
             model="qwen/qwen3-32b",
             messages=[
-                {"role": "system", "content": "You are an English teacher creating a vocabulary quiz."},
+                {"role": "system", "content": "You are an English teacher creating a vocabulary quiz.."},
                 {"role": "user", "content": f"""Create exactly 5 vocabulary tasks based on these English words:
     {json.dumps(words, ensure_ascii=False)} The task is to give a sentence with a missing word and 4 possible answers. The user needs to select the option with the missing word.
 
-    Return ONLY valid JSON in this exact format:
-    {{
-        "questions": [
-            {{
-                "Sentence": "Sentence with missing word",
-                "options": ["A) ...", "B) ...", "C) ...", "D) ..."],
-                "correct_answer": "A"
-            }}
-        ]
-    }}
+    Return ONLY valid JSON in this exact structure:
+{{
+    "questions": [
+        {{
+            "word_to_translate": "I usually ___ coffee in the morning.",
+            "options": ["A) drink", "B) eat", "C) sleep", "D) run"],
+            "correct_answer": "A"
+        }}
+    ]
+}}
 
     Requirements:
     - For missing words use only words from the provided list
     - Sentence should be in English
     -Try to make correct answers under different letters.
+    -Options should be DIFFERENT words.
     - No hints, no examples"""}
             ],
             response_format={"type": "json_object"}
@@ -863,6 +869,8 @@ async def create_task_1(message: types.Message, user_id: int):
 
         data = json.loads(response.choices[0].message.content)
         questions = data["questions"]
+
+        print(questions)
 
         vocab_task_states[user_id] = {
             "questions": questions,
@@ -889,36 +897,44 @@ async def create_task_2(message: types.Message, user_id: int):
     await message.answer(f"🔄 Генерирую задание по {len(words)} словам из вашего словаря...")
 
     try:
-        # word_list = [w['word'] for w in words[:10]]
         response = client.chat.completions.create(
-            model="qwen/qwen3-32b",
+            model="groq/compound",
             messages=[
-                {"role": "system", "content": "You are an English teacher creating a vocabulary quiz."},
-                {"role": "user", "content": f"""Create exactly 5 vocabulary tasks based on these English words:
-    {json.dumps(words, ensure_ascii=False)} The task should be that you give one word from the list in English or Russian and 4 translation options in the opposite language. The user must choose the correct translation option.
+                {
+                    "role": "system",
+                    "content": "You are an English teacher. You always respond in JSON format."
+                },
+                {
+                    "role": "user",
+                    "content": f"""Create exactly 5 vocabulary tasks based on these words: {json.dumps(words, ensure_ascii=False)}. The task: Provide one word from the list (in English or Russian) and 4 translation options in the opposite language.
 
-    Return ONLY valid JSON in this exact format:
-    {{
-        "questions": [
+            Return ONLY a valid JSON object in this exact format:
             {{
-                "Sentence": "word in English or Russian",
-                "options": ["A) ...", "B) ...", "C) ...", "D) ..."],
-                "correct_answer": "A"
+                "questions": [
+                    {{
+                        "word_to_translate": "Word to translate",
+                        "options": ["A) Option1", "B) Option2", "C) Option3", "D) Option4"],
+                        "correct_answer": "A"
+                    }}
+                ]
             }}
-        ]
-    }}
 
-    Requirements:
-    - Use only words from the provided list
-    - Questions should ask for Russian translation of English words or ask for English translation of Russian words
-    -Try to make correct answers under different letters
-    - No hints, no examples"""}
+            Requirements:
+            - the output MUST be a valid JSON.
+            - use only words from the provided list.
+            - mix English-to-Russian and Russian-to-English questions.
+            - distribute correct answers across different letters (A, B, C, D).
+            - no preamble, no conversational text."""
+                }
             ],
             response_format={"type": "json_object"}
         )
 
+        print(response.choices[0].message.content)
         data = json.loads(response.choices[0].message.content)
         questions = data["questions"]
+
+        print(data)
 
         vocab_task_states[user_id] = {
             "questions": questions,
@@ -1025,7 +1041,7 @@ async def handle_vocab_task_answer(message: types.Message):
     is_correct = correct == user_answer or correct in user_answer or user_answer in correct
 
     session["user_answers"].append({
-        "sentence": current_question["Sentence"],
+        "sentence": current_question["word_to_translate"],
         "user_answer": user_text,
         "correct_answer": current_question["correct_answer"],
         "is_correct": is_correct
