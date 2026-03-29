@@ -895,7 +895,6 @@ async def create_task_2(message: types.Message, user_id: int):
         return
 
     await message.answer(f"🔄 Генерирую задание по {len(words)} словам из вашего словаря...")
-
     try:
         response = client.chat.completions.create(
             model="groq/compound",
